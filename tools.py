@@ -26,6 +26,7 @@ from config import (
 from safety import guard, SafetyViolation
 from sandbox_session import session_manager
 from context_manager import ContextManager
+from net_guard import BlockedURL, safe_stream_get
 
 
 def recall_step(step_id: int, session_id: str = None) -> dict:
@@ -601,6 +602,9 @@ def job_search(where: str = "Lucena City Quezon", keywords: str = "", max_result
         return {"status": "error", "output": f"Job search failed: {e}"}
 
 
+_FETCH_MAX_BYTES = 5_000_000
+
+
 def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict:
     """Fetch a URL and return the main text content (trafilatura-extracted)."""
     if not (url.startswith("http://") or url.startswith("https://")):
@@ -608,12 +612,19 @@ def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict
     try:
         with httpx.Client(
             timeout=20,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": "Mozilla/5.0 (compatible; ai-agent/1.0)"},
         ) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            html = resp.text
+            with safe_stream_get(client, url) as resp:
+                resp.raise_for_status()
+                status_code = resp.status_code
+                body = b""
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    body += chunk
+                    if len(body) > _FETCH_MAX_BYTES:
+                        body = body[:_FETCH_MAX_BYTES]
+                        break
+                html = body.decode(resp.encoding or "utf-8", errors="replace")
 
         extracted = trafilatura.extract(html, include_links=False, include_images=False) or ""
         if not extracted.strip():
@@ -623,11 +634,13 @@ def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict
             extracted = re.sub(r"<[^>]+>", " ", extracted)
             extracted = re.sub(r"\s+", " ", extracted).strip()
 
-        head = f"Source: {url}\nStatus: {resp.status_code}\nLength: {len(extracted)} chars\n\n"
+        head = f"Source: {url}\nStatus: {status_code}\nLength: {len(extracted)} chars\n\n"
         return {
             "status": "success",
             "output": _truncate(head + extracted, max_chars=max_chars),
         }
+    except BlockedURL as e:
+        return {"status": "blocked", "output": str(e), "risk_level": "blocked"}
     except httpx.HTTPError as e:
         return {"status": "error", "output": f"HTTP error: {e}"}
     except Exception as e:
@@ -737,10 +750,10 @@ def download_file(url: str, filename: str = None, max_bytes: int = 50_000_000,
 
         with httpx.Client(
             timeout=60,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": "Mozilla/5.0 (compatible; ai-agent/1.0)"},
         ) as client:
-            with client.stream("GET", url) as resp:
+            with safe_stream_get(client, url) as resp:
                 resp.raise_for_status()
                 # Content-length check (best effort)
                 cl = resp.headers.get("content-length")
@@ -767,7 +780,7 @@ def download_file(url: str, filename: str = None, max_bytes: int = 50_000_000,
             "path": display,
             "size": size,
         }
-    except SafetyViolation as e:
+    except (SafetyViolation, BlockedURL) as e:
         return {"status": "blocked", "output": str(e), "risk_level": "blocked"}
     except httpx.HTTPError as e:
         return {"status": "error", "output": f"HTTP error: {e}"}
