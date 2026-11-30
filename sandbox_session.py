@@ -22,7 +22,8 @@ import uuid
 import atexit
 import threading
 from typing import Optional
-from config import WORKSPACE_DIR, SANDBOX_DIR, SANDBOX_TIMEOUT, CORE_PACKAGES
+from config import (WORKSPACE_DIR, SANDBOX_DIR, SANDBOX_TIMEOUT, CORE_PACKAGES,
+                    DOCKER_SANDBOX_IMAGE, NO_NETWORK_PACKAGE_MSG)
 
 
 def _container_user_args() -> list:
@@ -144,6 +145,19 @@ class SessionSandbox:
         if not self._check_docker():
             return False
 
+        # The container has no network, so it must use the seeded image.
+        try:
+            have = subprocess.run(
+                ["docker", "image", "inspect", DOCKER_SANDBOX_IMAGE],
+                capture_output=True, text=True, timeout=15,
+            )
+        except Exception:
+            return False
+        if have.returncode != 0:
+            print(f"[sandbox] Docker image '{DOCKER_SANDBOX_IMAGE}' not found. Build it with: "
+                  "docker build -f Dockerfile.sandbox -t ai-agent-sandbox:latest .")
+            return False
+
         try:
             workspace_real = os.path.realpath(WORKSPACE_DIR)
 
@@ -176,7 +190,7 @@ class SessionSandbox:
                     "--cap-drop", "ALL",
                     *_container_user_args(),
                     "--name", self._container_name,
-                    "python:3.12-alpine",
+                    DOCKER_SANDBOX_IMAGE,
                     "sleep", str(SANDBOX_TIMEOUT),
                 ],
                 capture_output=True, text=True, timeout=60,
@@ -187,12 +201,7 @@ class SessionSandbox:
 
             self._container_id = result.stdout.strip()
 
-            # Install core packages in the background
-            self._docker_exec(
-                "pip install --quiet --no-cache-dir " + " ".join(CORE_PACKAGES),
-                timeout=300,
-            )
-
+            # Core packages are baked into the image (no network for pip).
             return True
 
         except Exception:
@@ -221,10 +230,13 @@ class SessionSandbox:
             if result.stderr:
                 out += result.stderr
 
+            out = out.strip() or "(no output)"
+            if result.returncode != 0 and ("ModuleNotFoundError" in out or "No module named" in out):
+                out += "\n\n" + NO_NETWORK_PACKAGE_MSG
             return {
                 "status": "success" if result.returncode == 0 else "error",
                 "returncode": result.returncode,
-                "output": out.strip() or "(no output)",
+                "output": out,
                 "sandbox": "docker",
             }
         except subprocess.TimeoutExpired:
@@ -385,15 +397,12 @@ class SessionSandbox:
                 return run([self._python_path, "-m", "pip", "install", "--no-cache-dir"] + package.split(),
                            WORKSPACE_DIR, self._venv_path, 180, network=True, install=True)
             if self.mode == "docker":
-                result = self._docker_exec(
-                    f"pip install --quiet --no-cache-dir {package}",
-                    timeout=180,
-                )
-                if result["status"] == "success":
-                    base = package.split("==")[0].split(">=")[0].split("<=")[0]
-                    base = base.split("[")[0].lower()
-                    self._installed_packages.add(base)
-                return result
+                # --network=none: runtime installs cannot work. Say so plainly.
+                return {
+                    "status": "error",
+                    "output": f"Cannot install '{package}' in Docker mode. " + NO_NETWORK_PACKAGE_MSG,
+                    "sandbox": "docker",
+                }
             else:
                 return self._venv_pip_install(package)
 
