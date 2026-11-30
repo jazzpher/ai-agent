@@ -8,6 +8,7 @@ import sys
 import json
 import time
 import re
+from html import unescape as _html_unescape
 import shutil
 import httpx
 import trafilatura
@@ -605,6 +606,79 @@ def job_search(where: str = "Lucena City Quezon", keywords: str = "", max_result
 _FETCH_MAX_BYTES = 5_000_000
 
 
+def _page_headings(html: str, limit: int = 12) -> list:
+    """(level, text) for the page's h1-h3 headings, in document order."""
+    out = []
+    for m in re.finditer(r"<h([1-3])\b[^>]*>(.*?)</h\1>", html, flags=re.S | re.I):
+        text = re.sub(r"<[^>]+>", " ", m.group(2))
+        text = re.sub(r"\s+", " ", _html_unescape(text)).strip()
+        if text:
+            out.append((int(m.group(1)), text))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _page_links(html: str, base_url: str, extracted: str, limit: int = 15) -> list:
+    """Up to `limit` (text, absolute url) anchors that the extracted text did not already include."""
+    from urllib.parse import urljoin
+    out, seen = [], set()
+    for m in re.finditer(r"<a\b[^>]*?href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", html, flags=re.S | re.I):
+        href = m.group(1).strip()
+        if href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
+            continue
+        url = urljoin(base_url or "", href)
+        if not url.startswith(("http://", "https://")) or url in seen or url in extracted:
+            continue
+        text = re.sub(r"\s+", " ", _html_unescape(re.sub(r"<[^>]+>", " ", m.group(2)))).strip()
+        if not text:
+            continue
+        seen.add(url)
+        out.append((text[:80], url))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _extract_page_text(html: str, url: str = None) -> str:
+    """Readable page text that keeps structure: markdown headings and links.
+
+    trafilatura drops short or boilerplate-looking headings (example.com loses
+    its h1), so any h1-h3 missing from its output are listed up front.
+    """
+    extracted = ""
+    try:
+        extracted = trafilatura.extract(
+            html, url=url, output_format="markdown", include_links=True,
+            include_formatting=True, include_images=False) or ""
+    except Exception:
+        extracted = ""
+    if not extracted.strip():
+        try:
+            extracted = trafilatura.extract(html, include_links=False, include_images=False) or ""
+        except Exception:
+            extracted = ""
+    lines = extracted.split("\n")
+    leftover = []
+    for lvl, t in _page_headings(html):
+        marked = "#" * lvl + " " + t
+        if any(ln.strip().lstrip("#").strip() == t and ln.lstrip().startswith("#") for ln in lines):
+            continue
+        for i, ln in enumerate(lines):
+            if ln.strip() == t:  # plain-text heading: mark it
+                lines[i] = marked
+                break
+        else:
+            leftover.append(marked)
+    extracted = "\n".join(lines)
+    if leftover:
+        extracted = "Page headings:\n" + "\n".join(leftover) + "\n\n" + extracted
+    links = _page_links(html, url, extracted)
+    if links:
+        extracted = extracted.rstrip() + "\n\nLinks:\n" + "\n".join(f"- [{t}]({u})" for t, u in links)
+    return extracted
+
+
 def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict:
     """Fetch a URL and return the main text content (trafilatura-extracted)."""
     if not (url.startswith("http://") or url.startswith("https://")):
@@ -626,7 +700,7 @@ def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict
                         break
                 html = body.decode(resp.encoding or "utf-8", errors="replace")
 
-        extracted = trafilatura.extract(html, include_links=False, include_images=False) or ""
+        extracted = _extract_page_text(html, url)
         if not extracted.strip():
             # Fallback: very crude text-only extraction
             extracted = re.sub(r"<script.*?</script>", "", html, flags=re.S | re.I)
@@ -634,7 +708,10 @@ def fetch_page(url: str, max_chars: int = 12000, session_id: str = None) -> dict
             extracted = re.sub(r"<[^>]+>", " ", extracted)
             extracted = re.sub(r"\s+", " ", extracted).strip()
 
-        head = f"Source: {url}\nStatus: {status_code}\nLength: {len(extracted)} chars\n\n"
+        _t = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.S | re.I)
+        title = re.sub(r"\s+", " ", _html_unescape(_t.group(1))).strip() if _t else ""
+        head = (f"Source: {url}\nStatus: {status_code}\n" + (f"Title: {title}\n" if title else "")
+                + f"Length: {len(extracted)} chars\n\n")
         return {
             "status": "success",
             "output": _truncate(head + extracted, max_chars=max_chars),

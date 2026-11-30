@@ -60,6 +60,12 @@ import compaction
 MAX_VERIFY_ROUNDS = 1
 
 
+def _has_uploads(uploaded_files_info) -> bool:
+    """True only when real uploads exist (not the UI's "No files uploaded" placeholder)."""
+    text = (uploaded_files_info or "").strip()
+    return bool(text) and text.lower() != "no files uploaded"
+
+
 def verify_enabled() -> bool:
     return os.environ.get("AGENT_VERIFY", "on").strip().lower() not in ("off", "0", "false", "no")
 
@@ -334,6 +340,7 @@ Skip the plan only for trivial one-shot tasks (single tool call, simple question
 - **ALWAYS read or examine any uploaded files first** — never assume what they contain.
 - For document/file work: read the existing content, then make targeted changes.
 - For visual / layout work: search the web for the relevant standards, samples, or assets BEFORE making anything.
+- Do exactly what was asked. For a quick one-step ask (a question, one fetch, one calculation), answer directly: do not save fetched pages or results to files, and do not run extra commands or checks the user did not request.
 - After producing output, **verify it**: open the file you just wrote, check the first/last lines, confirm it looks right. If something is off, fix it before claiming success.
 
 ## Phase 4: REPORT
@@ -1011,6 +1018,13 @@ RULES
             self._log("evaluate_failed", error=str(e))
             return "KEEP"  # don't block on evaluation failures
 
+    def _turn_needs_check(self) -> bool:
+        """Unplanned turns get the extra self-check/final-check calls only when something
+        went wrong or files were written; a quick successful ask answers directly."""
+        if any(str(st).lower() not in ("success", "ok") for _n, st, _o in (self._turn_evidence or [])):
+            return True
+        return bool(_changed_files(getattr(self, "_files_before", None)))
+
     def _should_analyze(self, user_message: str, uploaded_files_info: str) -> bool:
         """
         Decide whether the analyze pass is worth the cost.
@@ -1027,8 +1041,10 @@ RULES
         msg = user_message.strip()
         msg_lower = msg.lower()
 
-        # Always analyze when files are uploaded (need to look at them first)
-        if uploaded_files_info:
+        # Always analyze when files are uploaded (need to look at them first).
+        # The UI passes the placeholder "No files uploaded" when there are none;
+        # that must not count, or every chat pays for the planner.
+        if _has_uploads(uploaded_files_info):
             return True
 
         # Action keywords that warrant upfront planning
@@ -1590,6 +1606,7 @@ RULES
                         full_response += "✅ Tugma sa mga source ang mga figure.\n"
                         yield full_response
                 if (verify_enabled() and self._turn_evidence and final_text.strip()
+                        and (self._plan_steps or self._turn_needs_check())
                         and _verify_rounds < MAX_VERIFY_ROUNDS
                         and self._completion_deadline - time.monotonic() > 60
                         and not self.cancel_requested):
@@ -1856,7 +1873,9 @@ RULES
             # Only run for write/edit/run_python actions (not reads/searches).
             action_tool_names = [tc["function"]["name"] for tc in tool_calls]
             producing_actions = {"write_file", "edit_file", "run_python", "run_bash", "pip_install", "process_image", "remove_background"}
-            should_evaluate = any(n in producing_actions for n in action_tool_names) and _eval_count < _MAX_EVALS_PER_TURN
+            should_evaluate = (any(n in producing_actions for n in action_tool_names)
+                               and (self._plan_steps or self._turn_needs_check())
+                               and _eval_count < _MAX_EVALS_PER_TURN)
             if should_evaluate and not self.cancel_requested:
                 # Collect what was just done
                 last_results = []
