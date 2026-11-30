@@ -35,8 +35,10 @@ from typing import Optional
 from config import WORKSPACE_DIR
 
 
-# Container image - kept tiny, no shell tricks
-SANDBOX_IMAGE = os.environ.get("AGENT_SANDBOX_IMAGE", "python:3.12-alpine")
+# Seeded image (Dockerfile.sandbox): packages are baked in because the container has no network
+from config import DOCKER_SANDBOX_IMAGE, NO_NETWORK_PACKAGE_MSG
+
+SANDBOX_IMAGE = DOCKER_SANDBOX_IMAGE
 
 # Default resource limits (overridable via env)
 DEFAULT_MEMORY = os.environ.get("AGENT_SANDBOX_MEMORY", "512m")
@@ -114,11 +116,11 @@ def run_in_docker(
         # dodge any shell-escaping weirdness inside the container.
         cmd = ["/bin/sh", "-c", "eval \"$AI_CMD\""]
         env_value = payload
-        image = "alpine:3.20"
+        image = SANDBOX_IMAGE
     elif payload_kind == "python":
         cmd = ["/usr/local/bin/python", "-c", "import os; exec(os.environ['AI_CODE'])"]
         env_value = payload
-        image = "python:3.12-alpine"
+        image = SANDBOX_IMAGE
     else:
         return {"status": "error", "output": f"Unknown payload_kind: {payload_kind}"}
 
@@ -165,6 +167,8 @@ def run_in_docker(
             out += f"\nSTDERR:\n{result.stderr}"
         if not out:
             out = "(no output)"
+        if result.returncode != 0 and ("ModuleNotFoundError" in out or "No module named" in out):
+            out += "\n\n" + NO_NETWORK_PACKAGE_MSG
 
         return {
             "status": "success" if result.returncode == 0 else "error",

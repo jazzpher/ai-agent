@@ -1,0 +1,31 @@
+# Seeded image for the Docker sandbox (sandbox_session.py / sandbox_docker.py).
+#
+# The sandbox container runs with --network=none, so `pip install` cannot work
+# inside it. Everything the agent's document/data tools need is baked in here
+# at build time instead. A package that is not listed below is NOT available in
+# Docker mode; add it here and rebuild.
+#
+# Build:  docker build -f Dockerfile.sandbox -t ai-agent-sandbox:latest .
+# Debian (glibc) base on purpose: Alpine/musl cannot use the manylinux wheels
+# for pandas and Pillow.
+FROM python:3.12-slim-bookworm
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN pip install \
+      python-docx==1.1.2 \
+      python-pptx==1.0.2 \
+      openpyxl==3.1.5 \
+      pypdf==6.1.0 \
+      PyPDF2==3.0.1 \
+      pdfplumber==0.11.4 \
+      pandas==2.2.3 \
+      Pillow==11.3.0 \
+      beautifulsoup4==4.12.3 \
+      reportlab==4.2.5 \
+      requests==2.32.3
+
+# Marker so tooling can tell a seeded image from a bare python image.
+LABEL org.ai-agent.sandbox="seeded-v1"

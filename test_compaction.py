@@ -160,7 +160,9 @@ class AgentLoopCompactionTest(unittest.TestCase):
         client = FakeClient(steps, sync=["CHECKLIST: [x] list files - list_files ran 5 times"] * 10)
         a = make_agent(client)
         a.max_context_messages = 3
-        with patch.dict(os.environ, {"AGENT_COMPACT_KEEP": "2"}):
+        # AGENT_APPROVAL=off: this test is about compaction, so it must not depend on
+        # whether Docker (no approval prompts) or a venv (prompts) is available.
+        with patch.dict(os.environ, {"AGENT_COMPACT_KEEP": "2", "AGENT_APPROVAL": "off"}):
             out = run(a, "run five python prints, then say all done")
         self.assertGreaterEqual(a.compactions, 1)
         self.assertIn("Context compacted", out)

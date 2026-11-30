@@ -92,6 +92,18 @@ SANDBOX_MODE = os.environ.get("AGENT_SANDBOX_MODE", "auto")
 # Session timeout in seconds (default: 1 hour)
 SANDBOX_TIMEOUT = int(os.environ.get("AGENT_SANDBOX_TIMEOUT", "3600"))
 
+# Docker sandbox image. Built from Dockerfile.sandbox:
+#   docker build -f Dockerfile.sandbox -t ai-agent-sandbox:latest .
+# The container has no network, so packages must be baked into the image.
+DOCKER_SANDBOX_IMAGE = os.environ.get("AGENT_SANDBOX_IMAGE", "ai-agent-sandbox:latest")
+
+NO_NETWORK_PACKAGE_MSG = (
+    "This package is not in the Docker sandbox image and the sandbox has no network, "
+    "so it cannot be installed at runtime. Preinstalled: python-docx, python-pptx, openpyxl, "
+    "pypdf, PyPDF2, pdfplumber, pandas, Pillow, beautifulsoup4, reportlab, requests. "
+    "To add one, put it in Dockerfile.sandbox and rebuild the image."
+)
+
 # Core packages pre-installed in every sandbox session
 # These are the packages the agent needs most frequently
 CORE_PACKAGES = [
